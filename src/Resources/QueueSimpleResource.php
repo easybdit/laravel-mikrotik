@@ -83,6 +83,29 @@ final class QueueSimpleResource
     }
 
     /** @param array<string, scalar> $attributes @return array<string, scalar> */
+    /** The record named $name, or null. */
+    public function findByName(string $name): ?SimpleQueue
+    {
+        return $this->list(['name' => $name])->first();
+    }
+
+    /**
+     * Updates the record named $name, or adds it when missing.
+     * Idempotent: the same call twice changes nothing the second time.
+     *
+     * @param array<string, scalar> $attributes
+     */
+    public function upsertByName(string $name, array $attributes): SimpleQueue
+    {
+        $existing = $this->findByName($name);
+
+        if ($existing === null) {
+            return $this->add(['name' => $name] + $attributes);
+        }
+
+        return $attributes === [] ? $existing : $this->update((string) $existing->id, $attributes);
+    }
+
     private function wireAttributes(array $attributes): array
     {
         \Easybdit\LaravelMikrotik\Support\AttributeValidator::assertSafe($attributes, self::class);

@@ -256,4 +256,20 @@ final class ApiTransportTest extends TestCase
         $this->assertSame(1, $t->listen('/interface/monitor-traffic', ['interface' => 'ether1'], fn () => false));
         $this->assertSame(['name' => 'core'], $t->get('/system/identity'));
     }
+
+    public function test_failed_login_without_a_trailing_done_does_not_hang(): void
+    {
+        $socket = new FakeApiSocket(fn (array $s) => [['!trap', '=message=cannot log in']]);
+
+        $this->expectException(AuthenticationException::class);
+        $this->transport($socket)->get('/ip/pool');
+    }
+
+    public function test_default_api_port_ignores_the_rest_default(): void
+    {
+        config()->set('mikrotik.connections.api1', ['transport' => 'api', 'host' => 'r', 'port' => null, 'username' => 'u', 'password' => 'p']);
+        $t = (fn () => $this->transport)->call(\Easybdit\LaravelMikrotik\Facades\Mikrotik::connection('api1'));
+
+        $this->assertSame(8728, (fn () => $this->port)->call($t));
+    }
 }

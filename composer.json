@@ -1,6 +1,6 @@
 {
     "name": "easybdit/laravel-mikrotik",
-    "description": "A Laravel abstraction for MikroTik RouterOS devices: connection management, router resource and hardware-health retrieval over the RouterOS REST API.",
+    "description": "Laravel package for MikroTik RouterOS v6 and v7 over the API (8728/8729) or REST: PPPoE, hotspot, queues, firewall, RADIUS, live streaming, monitoring and a test fake.",
     "type": "library",
     "license": "MIT",
     "homepage": "https://github.com/easybdit/laravel-mikrotik",
@@ -14,7 +14,7 @@
         "issues": "https://github.com/easybdit/laravel-mikrotik/issues",
         "source": "https://github.com/easybdit/laravel-mikrotik"
     },
-    "keywords": ["laravel", "mikrotik", "routeros", "network", "monitoring"],
+    "keywords": ["laravel", "mikrotik", "routeros", "routeros-api", "pppoe", "hotspot", "isp", "radius", "network", "monitoring"],
     "require": {
         "php": "^8.2|^8.3|^8.4",
         "illuminate/support": "^12.0|^13.0",

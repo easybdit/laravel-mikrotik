@@ -2,7 +2,62 @@
 
 All notable changes to `easybdit/laravel-mikrotik` are documented here.
 
-## 2.0.0 — P22, P23/P24 follow-ups, P25 release readiness
+## 2.0.0 — 2026-12-24
+
+### Added — API transport, runtime connections, ISP menus, streaming, fake
+
+- **API transport** (`transport: api`): RouterOS's API service on port
+  8728, or 8729 with `tls: true` (api-ssl). Works on RouterOS **v6 and
+  v7** (REST needs v7.1+). Own implementation, no new dependency. Takes
+  the same paths as REST, so every existing resource, `menu()`,
+  `pollAll()` and the monitoring layer work on it unchanged. RouterOS
+  6.43+ login with fallback to the older challenge login; one session per
+  connection; `!trap` → `RouterOsException`, `!fatal` → `ConnectionException`;
+  the password is scrubbed from error text. Reads may retry (opt-in),
+  writes never.
+- **`transport: auto`**: API first, REST only if the API port is
+  unreachable; decided once with a harmless read.
+- **`Mikrotik::connect(array $config, string $name)`**: a connection from
+  an array at runtime (routers stored in a database); not cached.
+  `Mikrotik::purge()` forgets cached connections.
+- **`read_only: true`**: every add/set/remove and write command is
+  refused with `UnsafeOperationException` before it is sent.
+- **ISP menus** (`Resources\RecordMenu`, arrays, secrets hidden unless
+  `withSecrets()`): `ppp()->active()` (list, `isOnline`, `kick`),
+  `ppp()->profiles()`, `hotspot()` (servers, profiles, users, user
+  profiles, active + `kick`, hosts, ip-bindings, cookies, walled garden),
+  `firewall()->addressLists()` (idempotent `add`, `contains`,
+  `removeAddress`), `firewall()->nat()/mangle()/raw()/connections()`,
+  `radius()` (servers, incoming CoA), `ip()->arp()/neighbors()/services()/dhcpClients()`,
+  `queue()->tree()/types()`, `record($path)` for any other list menu.
+  `RecordMenu` has `list/first/exists/find/add/update/remove/enable/
+  disable/upsert/removeWhere`.
+- `ppp()->secrets()` and `queue()->simple()`: `findByName()` and
+  idempotent `upsertByName()`.
+- `system()`: `clock()`, `routerboard()`, `packages()`, `version()`,
+  `majorVersion()`, `reboot(confirm: true)`.
+- `tools()->ping()` (summary + replies, both transports) and
+  `tools()->torch()` (API only).
+- **Streaming** (API only): `stream()`, `watchLogs()` (optional topic),
+  `watchTraffic()`, `canStream()`; the command is cancelled on the router
+  before the call returns.
+- **`Mikrotik::fake()`**: in-memory router for applications' own tests,
+  with `assertSent`, `assertNotSent`, `assertSentCount`,
+  `assertNothingWritten`, seeded menus, commands and streams.
+
+### Changed
+
+- Yes/no config values (`verify_tls`, `tls`, `read_only`) now read
+  `"false"`/`"no"`/`"0"` strings correctly; an unclear value keeps the
+  safe default. Before, any non-empty string (even `"false"`) meant true.
+- Config `host` must be a bare host name or IP address.
+- `config/mikrotik.php`: `MIKROTIK_TRANSPORT`, `MIKROTIK_API_TLS`,
+  `MIKROTIK_READ_ONLY`.
+
+Tested with a fake API socket and the in-memory fake (464 tests).
+**Not yet verified on a real device**, neither v6 nor v7.
+
+### Earlier 2.0.0 work — P22, P23/P24 follow-ups, P25 release readiness
 
 **Compatibility / breaking-ish changes (read before upgrading from 1.0.0; this is a major release):**
 

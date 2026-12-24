@@ -25,4 +25,30 @@ final class FirewallResource
     {
         return new FirewallFilterResource($this->transport, $this->normalizer);
     }
+
+    public function addressLists(): AddressListResource
+    {
+        return new AddressListResource($this->transport);
+    }
+
+    public function nat(): RecordMenu
+    {
+        return new RecordMenu($this->transport, '/ip/firewall/nat', 'NAT rule', ['chain']);
+    }
+
+    public function mangle(): RecordMenu
+    {
+        return new RecordMenu($this->transport, '/ip/firewall/mangle', 'mangle rule', ['chain']);
+    }
+
+    public function raw(): RecordMenu
+    {
+        return new RecordMenu($this->transport, '/ip/firewall/raw', 'raw rule', ['chain']);
+    }
+
+    /** Connection tracking table; read-only here. */
+    public function connections(): RecordMenu
+    {
+        return new RecordMenu($this->transport, '/ip/firewall/connection', 'tracked connection', toggle: false, writable: false);
+    }
 }

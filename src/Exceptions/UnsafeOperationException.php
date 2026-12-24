@@ -35,4 +35,14 @@ class UnsafeOperationException extends MikrotikException
                 . '(read_only: true), so nothing may be changed on this router.'
         );
     }
+
+    public static function emptyFilter(string $resource): self
+    {
+        return new self("Refusing to remove every {$resource}: removeWhere() needs at least one filter.");
+    }
+
+    public static function notConfirmed(string $action): self
+    {
+        return new self("Refusing to {$action}: pass confirm: true to do it deliberately.");
+    }
 }

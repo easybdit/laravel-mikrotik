@@ -374,25 +374,16 @@ class ApiTransport implements Transport, StreamingTransport
     /** @return array<string, string> */
     private function loginReply(Socket $socket): array
     {
-        $trapped = false;
-
         while (true) {
             $reply = Protocol::parseReply(Protocol::readSentence($socket, $this->hostLabel()));
 
-            if ($reply['type'] === '!trap') {
-                $trapped = true;
-                continue;
-            }
-            if ($reply['type'] === '!fatal') {
+            // Not every RouterOS version sends !done after a failed
+            // login, so a !trap ends the attempt right away.
+            if ($reply['type'] === '!trap' || $reply['type'] === '!fatal') {
                 $socket->close();
                 throw AuthenticationException::rejectedApi($this->hostLabel());
             }
             if ($reply['type'] === '!done') {
-                if ($trapped) {
-                    $socket->close();
-                    throw AuthenticationException::rejectedApi($this->hostLabel());
-                }
-
                 return $reply['attributes'];
             }
         }
