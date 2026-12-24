@@ -24,4 +24,16 @@ final class PppResource
     {
         return new PppSecretResource($this->transport, $this->normalizer);
     }
+
+    /** Online sessions (/ppp/active): list, isOnline(), kick(). */
+    public function active(): PppActiveResource
+    {
+        return new PppActiveResource($this->transport);
+    }
+
+    /** PPP profiles (/ppp/profile), e.g. rate-limit, local/remote address. */
+    public function profiles(): RecordMenu
+    {
+        return new RecordMenu($this->transport, '/ppp/profile', 'PPP profile', ['name'], toggle: false);
+    }
 }

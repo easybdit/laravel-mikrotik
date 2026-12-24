@@ -35,4 +35,26 @@ final class IpResource
     {
         return new IpRouteResource($this->transport, $this->normalizer);
     }
+
+    public function arp(): RecordMenu
+    {
+        return new RecordMenu($this->transport, '/ip/arp', 'ARP entry', ['address', 'interface']);
+    }
+
+    /** Neighbours seen by MNDP/CDP/LLDP; read-only. */
+    public function neighbors(): RecordMenu
+    {
+        return new RecordMenu($this->transport, '/ip/neighbor', 'IP neighbor', toggle: false, writable: false);
+    }
+
+    /** Router services (api, api-ssl, www-ssl, winbox, ssh, ...). */
+    public function services(): RecordMenu
+    {
+        return new RecordMenu($this->transport, '/ip/service', 'IP service');
+    }
+
+    public function dhcpClients(): RecordMenu
+    {
+        return new RecordMenu($this->transport, '/ip/dhcp-client', 'DHCP client', ['interface']);
+    }
 }

@@ -19,4 +19,10 @@ class AuthenticationException extends MikrotikException
             "MikroTik router at [{$host}] rejected the configured credentials (HTTP {$statusCode})."
         );
     }
+
+    /** API-port login refused (RouterOS's own "invalid user name or password"). */
+    public static function rejectedApi(string $host): self
+    {
+        return new self("MikroTik router at [{$host}] rejected the configured credentials (API login).");
+    }
 }

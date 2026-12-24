@@ -19,4 +19,10 @@ class MalformedResponseException extends MikrotikException
             "MikroTik router at [{$host}] returned a response for [{$path}] that could not be parsed as JSON."
         );
     }
+
+    /** The router sent bytes that are not a valid RouterOS API reply. */
+    public static function invalidApiReply(string $host, string $reason): self
+    {
+        return new self("MikroTik router at [{$host}] sent an invalid API reply ({$reason}).");
+    }
 }

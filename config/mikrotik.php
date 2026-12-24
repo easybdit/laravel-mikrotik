@@ -22,11 +22,19 @@ return [
     | Connections
     |--------------------------------------------------------------------------
     |
-    | Each entry describes one MikroTik router reachable over the RouterOS
-    | REST API. Add one entry per router you want to monitor, e.g.
-    | "office-main", "branch-01". P1 only supports HTTPS (the "rest"
-    | transport); RouterOS must have the www-ssl service enabled
-    | (RouterOS >= v7.1beta4).
+    | Each entry describes one MikroTik router. Add one entry per router,
+    | e.g. "office-main", "branch-01". Routers kept in your database do not
+    | need an entry: pass the same keys to Mikrotik::connect([...]).
+    |
+    | transport:
+    |   'rest' - HTTPS REST API, RouterOS >= v7.1beta4, www-ssl service on.
+    |   'api'  - API service, RouterOS v6 and v7: port 8728, or 8729 with
+    |            'tls' => true (api-ssl). Needed for live streaming.
+    |   'auto' - API first; REST ('rest_port', default 443) only if the API
+    |            port cannot be reached.
+    |
+    | read_only => true refuses every write (add/set/remove, reboot, ...)
+    | before it is sent; reads, ping, torch and streaming still work.
     |
     | verify_tls should stay true in production. Only disable it for a
     | router using a self-signed certificate you have not imported into
@@ -43,13 +51,16 @@ return [
     'connections' => [
 
         'default' => [
-            'transport'   => 'rest',
+            'transport'   => env('MIKROTIK_TRANSPORT', 'rest'),
             'host'        => env('MIKROTIK_HOST'),
-            'port'        => env('MIKROTIK_PORT', 443),
+            // Empty = 443 for rest, 8728 for api (8729 with tls).
+            'port'        => env('MIKROTIK_PORT'),
             'username'    => env('MIKROTIK_USERNAME', 'admin'),
             'password'    => env('MIKROTIK_PASSWORD', ''),
             'verify_tls'  => env('MIKROTIK_VERIFY_TLS', true),
             'timeout'     => env('MIKROTIK_TIMEOUT', 10),
+            'tls'         => env('MIKROTIK_API_TLS', false),
+            'read_only'   => env('MIKROTIK_READ_ONLY', false),
             'retry' => [
                 'times' => env('MIKROTIK_RETRY_TIMES', 0),
                 'sleep' => env('MIKROTIK_RETRY_SLEEP', 0),

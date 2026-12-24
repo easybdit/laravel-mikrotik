@@ -24,4 +24,14 @@ final class QueueResource
     {
         return new QueueSimpleResource($this->transport, $this->normalizer);
     }
+
+    public function tree(): RecordMenu
+    {
+        return new RecordMenu($this->transport, '/queue/tree', 'queue tree entry', ['name', 'parent']);
+    }
+
+    public function types(): RecordMenu
+    {
+        return new RecordMenu($this->transport, '/queue/type', 'queue type', ['name', 'kind'], toggle: false);
+    }
 }

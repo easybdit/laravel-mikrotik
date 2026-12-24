@@ -8,6 +8,9 @@ use Easybdit\LaravelMikrotik\DTO\PollResult;
 use Easybdit\LaravelMikrotik\Exceptions\InvalidConfigurationException;
 use Easybdit\LaravelMikrotik\Exceptions\MikrotikException;
 use Easybdit\LaravelMikrotik\Support\ResponseNormalizer;
+use Easybdit\LaravelMikrotik\Transport\ApiTransport;
+use Easybdit\LaravelMikrotik\Transport\AutoTransport;
+use Easybdit\LaravelMikrotik\Transport\ReadOnlyTransport;
 use Easybdit\LaravelMikrotik\Transport\RestTransport;
 use Illuminate\Contracts\Config\Repository as ConfigRepository;
 
@@ -24,6 +27,9 @@ final class ConnectionManager
 {
     /** @var array<string, RouterConnection> */
     private array $resolved = [];
+
+    /** @var (\Closure(string, array<string, mixed>): \Easybdit\LaravelMikrotik\Contracts\Transport)|null */
+    private ?\Closure $transportOverride = null;
 
     public function __construct(private readonly ConfigRepository $config)
     {
@@ -88,6 +94,50 @@ final class ConnectionManager
         return (string) $this->config->get('mikrotik.default', 'default');
     }
 
+    /**
+     * A connection built from an array at runtime instead of
+     * config/mikrotik.php, e.g. for routers stored in your database:
+     *
+     *     Mikrotik::connect([
+     *         'transport' => 'api', 'host' => $nas->ip, 'port' => $nas->api_port,
+     *         'username' => $nas->api_username, 'password' => $nas->api_password,
+     *         'read_only' => $nas->api_read_only,
+     *     ]);
+     *
+     * Takes the same keys as a config entry. Not cached: each call
+     * returns a new connection (and, for 'api', a new TCP session).
+     *
+     * @param array<string, mixed> $config
+     */
+    public function connect(array $config, string $name = 'runtime'): RouterConnection
+    {
+        return $this->buildConnection($name, $config);
+    }
+
+    /** Forgets cached connections (closing their API sessions). */
+    public function purge(?string $name = null): void
+    {
+        if ($name === null) {
+            $this->resolved = [];
+
+            return;
+        }
+
+        unset($this->resolved[$name]);
+    }
+
+    /**
+     * Test helper behind Mikrotik::fake(): every connection resolved
+     * from now on uses the given transport.
+     *
+     * @internal
+     */
+    public function useTransport(?\Closure $factory): void
+    {
+        $this->transportOverride = $factory;
+        $this->resolved = [];
+    }
+
     private function makeConnection(string $name): RouterConnection
     {
         $config = $this->config->get("mikrotik.connections.{$name}");
@@ -96,13 +146,16 @@ final class ConnectionManager
             throw InvalidConfigurationException::unknownConnection($name);
         }
 
-        $transportName = $config['transport'] ?? 'rest';
+        return $this->buildConnection($name, $config);
+    }
 
-        if ($transportName !== 'rest') {
-            // P1 supports the REST transport only. The Transport contract
-            // and this switch point are what let a future "api" (binary
-            // protocol) transport be added without changing RouterConnection.
-            throw InvalidConfigurationException::unsupportedTransport($name, (string) $transportName);
+    /** @param array<string, mixed> $config */
+    private function buildConnection(string $name, array $config): RouterConnection
+    {
+        $transportName = (string) ($config['transport'] ?? 'rest');
+
+        if (!in_array($transportName, ['rest', 'api', 'auto'], true)) {
+            throw InvalidConfigurationException::unsupportedTransport($name, $transportName);
         }
 
         foreach (['host', 'username', 'password'] as $requiredKey) {
@@ -111,30 +164,92 @@ final class ConnectionManager
             }
         }
 
+        $host = (string) $config['host'];
+        if ($host === '' || preg_match('/[\s\/]/', $host) === 1) {
+            throw InvalidConfigurationException::invalidValue($name, 'host', 'a host name or IP address is expected');
+        }
+
+        if ($this->transportOverride !== null) {
+            $transport = ($this->transportOverride)($name, $config);
+        } else {
+            $transport = match ($transportName) {
+                'rest' => $this->restTransport($config),
+                'api'  => $this->apiTransport($config),
+                'auto' => new AutoTransport(
+                    fn () => $this->apiTransport($config),
+                    fn () => $this->restTransport(['port' => $config['rest_port'] ?? 443] + $config),
+                ),
+            };
+        }
+
+        if (self::flag($config['read_only'] ?? false, false)) {
+            $transport = new ReadOnlyTransport($transport, $name);
+        }
+
+        return new RouterConnection($name, $transport, new ResponseNormalizer(), (string) $config['username']);
+    }
+
+    /** @param array<string, mixed> $config */
+    private function restTransport(array $config): RestTransport
+    {
         $retry = is_array($config['retry'] ?? null) ? $config['retry'] : [];
 
-        $transport = new RestTransport(
+        return new RestTransport(
             host: (string) $config['host'],
             port: (int) ($config['port'] ?? 443),
             username: (string) $config['username'],
             password: (string) $config['password'],
-            verifyTls: (bool) ($config['verify_tls'] ?? true),
-            // Clamped, not passed through raw (P11): Guzzle's own
-            // documented "timeout" semantics treat 0 as "wait
-            // indefinitely" (confirmed directly from
-            // GuzzleHttp\RequestOptions), so a misconfigured
-            // MIKROTIK_TIMEOUT=0 would otherwise hang forever against an
-            // unresponsive router. The upper bound is set just above
-            // RouterOS REST's own documented ~60s command timeout
-            // (help.mikrotik.com "REST API"), so the client can still
-            // receive RouterOS's own timeout error rather than cutting
-            // the connection first.
+            verifyTls: self::flag($config['verify_tls'] ?? true, true),
+            // Clamped, not passed through raw (P11): Guzzle treats a 0
+            // timeout as "wait forever"; the upper bound sits just above
+            // RouterOS REST's own ~60s command timeout.
             timeoutSeconds: self::clamp((int) ($config['timeout'] ?? 10), min: 1, max: 120),
             retryTimes: self::clamp((int) ($retry['times'] ?? 0), min: 0, max: 10),
             retrySleepMilliseconds: self::clamp((int) ($retry['sleep'] ?? 0), min: 0, max: 30000),
         );
+    }
 
-        return new RouterConnection($name, $transport, new ResponseNormalizer(), (string) $config['username']);
+    /** @param array<string, mixed> $config */
+    private function apiTransport(array $config): ApiTransport
+    {
+        $retry = is_array($config['retry'] ?? null) ? $config['retry'] : [];
+        $tls = self::flag($config['tls'] ?? false, false);
+        $port = (int) ($config['api_port'] ?? $config['port'] ?? ($tls ? 8729 : 8728));
+
+        return new ApiTransport(
+            host: (string) $config['host'],
+            port: self::clamp($port, min: 1, max: 65535),
+            username: (string) $config['username'],
+            password: (string) $config['password'],
+            tls: $tls,
+            verifyTls: self::flag($config['verify_tls'] ?? true, true),
+            timeoutSeconds: self::clamp((int) ($config['timeout'] ?? 10), min: 1, max: 120),
+            retryTimes: self::clamp((int) ($retry['times'] ?? 0), min: 0, max: 10),
+            retrySleepMilliseconds: self::clamp((int) ($retry['sleep'] ?? 0), min: 0, max: 30000),
+        );
+    }
+
+    /**
+     * Reads a yes/no config value. Anything unclear keeps the safe
+     * default, so a typo can never switch TLS verification off.
+     */
+    private static function flag(mixed $value, bool $default): bool
+    {
+        if (is_bool($value)) {
+            return $value;
+        }
+        if (is_int($value)) {
+            return $value !== 0;
+        }
+        $v = strtolower(trim((string) $value));
+        if (in_array($v, ['1', 'true', 'yes', 'on'], true)) {
+            return true;
+        }
+        if (in_array($v, ['0', 'false', 'no', 'off'], true)) {
+            return false;
+        }
+
+        return $default;
     }
 
     private static function clamp(int $value, int $min, int $max): int

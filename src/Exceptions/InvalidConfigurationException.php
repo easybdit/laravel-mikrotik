@@ -24,7 +24,12 @@ class InvalidConfigurationException extends MikrotikException
     public static function unsupportedTransport(string $connection, string $transport): self
     {
         return new self(
-            "MikroTik connection [{$connection}] requests unsupported transport [{$transport}]. Only 'rest' is supported in this version."
+            "MikroTik connection [{$connection}] requests unsupported transport [{$transport}]. Supported: 'rest', 'api', 'auto'."
         );
+    }
+
+    public static function invalidValue(string $connection, string $key, string $reason): self
+    {
+        return new self("MikroTik connection [{$connection}] has an invalid [{$key}]: {$reason}.");
     }
 }

@@ -26,4 +26,23 @@ class UnsafeOperationException extends MikrotikException
                 . 'the router\'s connectivity. Pass allowDefaultRoute: true to proceed deliberately.'
         );
     }
+
+    /** A write was attempted on a connection configured with read_only: true. */
+    public static function readOnly(string $connection, string $operation): self
+    {
+        return new self(
+            "Refusing {$operation} on MikroTik connection [{$connection}]: the connection is read-only "
+                . '(read_only: true), so nothing may be changed on this router.'
+        );
+    }
+
+    public static function emptyFilter(string $resource): self
+    {
+        return new self("Refusing to remove every {$resource}: removeWhere() needs at least one filter.");
+    }
+
+    public static function notConfirmed(string $action): self
+    {
+        return new self("Refusing to {$action}: pass confirm: true to do it deliberately.");
+    }
 }

@@ -11,6 +11,11 @@ use Easybdit\LaravelMikrotik\DTO\InterfaceRate;
 use Easybdit\LaravelMikrotik\DTO\LogCollection;
 use Easybdit\LaravelMikrotik\DTO\RouterResource;
 use Easybdit\LaravelMikrotik\Resources\DhcpResource;
+use Easybdit\LaravelMikrotik\Resources\HotspotResource;
+use Easybdit\LaravelMikrotik\Resources\RadiusResource;
+use Easybdit\LaravelMikrotik\Resources\RecordMenu;
+use Easybdit\LaravelMikrotik\Resources\SystemResource;
+use Easybdit\LaravelMikrotik\Resources\ToolsResource;
 use Easybdit\LaravelMikrotik\Resources\DnsResource;
 use Easybdit\LaravelMikrotik\Resources\FirewallResource;
 use Easybdit\LaravelMikrotik\Resources\InterfaceResource;
@@ -255,5 +260,98 @@ final class RouterConnection
     public function scheduler(): SchedulerResource
     {
         return new SchedulerResource($this->transport, $this->normalizer);
+    }
+
+    /** /ip/hotspot: servers, users, profiles, active, ip-bindings, cookies, walled garden. */
+    public function hotspot(): HotspotResource
+    {
+        return new HotspotResource($this->transport);
+    }
+
+    /** /radius servers and /radius/incoming (CoA). */
+    public function radius(): RadiusResource
+    {
+        return new RadiusResource($this->transport);
+    }
+
+    /** /system: clock, routerboard, packages, version, reboot. */
+    public function system(): SystemResource
+    {
+        return new SystemResource($this->transport);
+    }
+
+    /** Ping and torch, run on the router. */
+    public function tools(): ToolsResource
+    {
+        return new ToolsResource($this->transport);
+    }
+
+    /**
+     * Any list menu as plain arrays with add/update/remove/upsert, for
+     * menus without a typed resource, e.g. record('/interface/vlan').
+     *
+     * @param list<string> $required
+     */
+    public function record(string $path, array $required = []): RecordMenu
+    {
+        (new Menu($this->transport, trim($path, "/"))); // validates the path
+
+        return new RecordMenu($this->transport, '/' . trim($path, '/'), $path, $required);
+    }
+
+    /** True when this connection can stream (API transport). */
+    public function canStream(): bool
+    {
+        try {
+            ToolsResource::streaming($this->transport);
+
+            return true;
+        } catch (\LogicException) {
+            return false;
+        }
+    }
+
+    /**
+     * Runs a streaming read command and calls $onRow for each row until
+     * it returns false or $seconds pass (API transport only).
+     *
+     * @param array<string, scalar> $arguments
+     * @param callable(array<string, string>): (bool|void) $onRow
+     */
+    public function stream(string $command, array $arguments, callable $onRow, int $seconds = 30): int
+    {
+        (new Menu($this->transport, trim($command, '/')));
+        \Easybdit\LaravelMikrotik\Support\AttributeValidator::assertSafe($arguments, 'stream');
+
+        return ToolsResource::streaming($this->transport)->listen('/' . trim($command, '/'), $arguments, $onRow, max(1, min($seconds, 3600)));
+    }
+
+    /**
+     * Live log lines as they are written (/log/print follow-only),
+     * optionally only those with $topic (e.g. "pppoe", "error").
+     *
+     * @param callable(array<string, string>): (bool|void) $onLine
+     */
+    public function watchLogs(callable $onLine, int $seconds = 30, ?string $topic = null): int
+    {
+        return $this->stream('/log/print', ['follow-only' => ''], function (array $row) use ($onLine, $topic) {
+            if ($topic !== null && !in_array($topic, explode(',', (string) ($row['topics'] ?? '')), true)) {
+                return true;
+            }
+
+            return $onLine($row);
+        }, $seconds);
+    }
+
+    /**
+     * Live traffic of one interface, about one row per second.
+     *
+     * @param callable(InterfaceRate): (bool|void) $onRate
+     */
+    public function watchTraffic(string $interfaceName, callable $onRate, int $seconds = 30): int
+    {
+        return $this->stream('/interface/monitor-traffic', ['interface' => $interfaceName], function (array $row) use ($onRate) {
+            return $onRate($this->normalizer->normalizeInterfaceRate([$row]));
+        }, $seconds);
     }
 }

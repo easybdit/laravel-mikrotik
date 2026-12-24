@@ -1,13 +1,18 @@
 # easybdit/laravel-mikrotik
 
 A Laravel package for talking to a MikroTik RouterOS device over its
-**REST API**. It gives you a typed, Laravel-friendly way to read a
+**REST API** (RouterOS v7.1+) or its **API service** (port 8728/8729,
+RouterOS v6 and v7). It gives you a typed, Laravel-friendly way to read a
 router's status and (for a growing, deliberately small set of menus)
 change its configuration, plus optional database-backed monitoring
 (snapshots, threshold alerts, incidents, notifications) built on top of
 the same reads.
 
-**Current state: P1 through P25.** Everything documented below is
+**Current state: 2.0** — P1 through P25, plus the API transport,
+runtime connections, read-only connections, ISP menus (PPP active and
+profiles, hotspot, address lists, NAT, RADIUS), ping/torch, live
+streaming and `Mikrotik::fake()` (see [section 4b](#4b-api-transport-runtime-and-read-only-connections),
+[7k](#7k-isp-essentials-20) and [7l](#7l-live-streaming-api-transport-only)). Everything documented below is
 implemented and tested with HTTP fakes; where a feature is marked
 "real-device verified" that is a recorded claim from the project's
 [CHANGELOG](CHANGELOG.md) (the repository stores no device logs), and
@@ -22,7 +27,8 @@ If you've never used this package before, here is the shape of it:
   in `config/mikrotik.php` / `.env` — the same "named connection" idea
   Laravel uses for `config/database.php`.
 - You get a `RouterConnection` object (via the `Mikrotik` facade) that
-  talks to that router's REST API over HTTPS.
+  talks to that router's REST API over HTTPS, or to its API service
+  (port 8728, or 8729 with TLS). Every method works the same on both.
 - Everything it returns is a typed PHP object (a DTO), not a raw array —
   so `$resource->cpuLoad` instead of guessing at JSON keys.
 
@@ -87,11 +93,17 @@ above (nothing here talks to RouterOS on its own beyond what `resource()`/
 
 ## 2. Requirements
 
-- A MikroTik router running **RouterOS v7.1beta4 or later**, with the
-  `www-ssl` service enabled (Winbox/WebFig → **IP → Services → www-ssl**).
-  This package is **HTTPS-only by design** — RouterOS's plain-HTTP REST
-  variant sends credentials as unencrypted HTTP Basic Auth, and there is
-  no configuration option to use it.
+- A MikroTik router reachable one of two ways:
+  - **REST** (`transport: rest`, the default): RouterOS **v7.1beta4 or
+    later** with the `www-ssl` service enabled (**IP → Services →
+    www-ssl**). REST is **HTTPS-only by design** — RouterOS's plain-HTTP
+    REST variant sends credentials as unencrypted HTTP Basic Auth, and
+    there is no option to use it.
+  - **API** (`transport: api`): RouterOS **v6 or v7** with the `api`
+    service (port 8728) or `api-ssl` service (port 8729, `tls: true`)
+    enabled. Plain port 8728 sends the login unencrypted like Winbox's
+    old protocol did; use it only on a trusted management network or
+    VPN, otherwise use `api-ssl`.
 - One of these PHP/Laravel combinations (from `composer.json`; CI at
   `.github/workflows/tests.yml` tests exactly these pairs):
 
@@ -152,6 +164,7 @@ Set your router's connection details in your application's `.env`
 ```env
 MIKROTIK_CONNECTION=default
 MIKROTIK_HOST=192.168.88.1
+MIKROTIK_TRANSPORT=rest
 MIKROTIK_PORT=443
 MIKROTIK_USERNAME=admin
 MIKROTIK_PASSWORD=replace-with-your-own-password
@@ -168,7 +181,10 @@ Every one of these maps directly to a key in `config/mikrotik.php`
 |---|---|---|
 | `MIKROTIK_CONNECTION` | `mikrotik.default` | `default` |
 | `MIKROTIK_HOST` | `mikrotik.connections.default.host` | *(required, no default)* |
-| `MIKROTIK_PORT` | `mikrotik.connections.default.port` | `443` |
+| `MIKROTIK_TRANSPORT` | `mikrotik.connections.default.transport` | `rest` (`api`, `auto`) |
+| `MIKROTIK_PORT` | `mikrotik.connections.default.port` | empty = `443` (rest), `8728` (api), `8729` (api + TLS) |
+| `MIKROTIK_API_TLS` | `mikrotik.connections.default.tls` | `false` (api-ssl when `true`) |
+| `MIKROTIK_READ_ONLY` | `mikrotik.connections.default.read_only` | `false` |
 | `MIKROTIK_USERNAME` | `mikrotik.connections.default.username` | `admin` |
 | `MIKROTIK_PASSWORD` | `mikrotik.connections.default.password` | `''` |
 | `MIKROTIK_VERIFY_TLS` | `mikrotik.connections.default.verify_tls` | `true` |
@@ -199,6 +215,60 @@ are where you define multiple connections, the same way
 **Never commit real credentials.** Keep `.env` out of version control
 (Laravel's default `.gitignore` already does this) and never paste a
 real password into a bug report, log message, or this package's tests.
+
+## 4b. API transport, runtime and read-only connections
+
+**API transport (RouterOS v6 and v7).** Set `transport` to `api`:
+
+```php
+'core-router' => [
+    'transport' => 'api',
+    'host'      => env('MIKROTIK_CORE_HOST'),
+    'port'      => 8728,          // 8729 when 'tls' => true; any custom port works
+    'tls'       => false,         // true = api-ssl
+    'username'  => env('MIKROTIK_CORE_USERNAME'),
+    'password'  => env('MIKROTIK_CORE_PASSWORD'),
+    'timeout'   => 10,
+],
+```
+
+It takes the same paths REST does, so every resource, `menu()`,
+`pollAll()` and the monitoring layer work unchanged. One TCP session is
+opened on first use and kept for the connection's lifetime. Login uses
+the RouterOS 6.43+ method and falls back to the older challenge method
+when a router asks for it. Reads may be retried (`retry`), writes never.
+
+**`transport: auto`** tries the API service first and falls back to
+REST (`rest_port`, default 443) only when the API port cannot be reached
+at all. The choice is made once per connection, with a harmless read.
+
+**Routers stored in your database.** `Mikrotik::connect()` takes the
+same keys as a config entry and returns a connection, not cached:
+
+```php
+$router = Mikrotik::connect([
+    'transport' => 'api',
+    'host'      => $nas->ip_address,
+    'port'      => $nas->api_port,
+    'username'  => $nas->api_username,
+    'password'  => $nas->api_password,
+    'read_only' => $nas->api_read_only,
+], name: "nas-{$nas->id}");
+
+$router->ppp()->active()->count();
+```
+
+`Mikrotik::purge()` forgets cached named connections (closing their API
+sessions), e.g. in a long-running worker.
+
+**Read-only connections.** `'read_only' => true` wraps the transport so
+that every add/set/remove and every write command (reboot, identity,
+DNS, RADIUS incoming, ...) throws `UnsafeOperationException` before
+anything is sent. Reads, `ping`, `torch` and streaming still work. Use
+it for routers you may look at but must not change.
+
+Yes/no config values accept `true/false`, `1/0`, `yes/no`, `on/off`; an
+unclear value keeps the safe default (`verify_tls` stays on).
 
 ## 5. First Connection
 
@@ -735,6 +805,92 @@ Not guarded: removing the last full-access user, changing a user's
 with its owner's privileges (this package only stores that text and never
 runs an entry — create entries `disabled` first).
 
+### 7k. ISP essentials (2.0)
+
+Works on both transports. Rows come back as plain arrays with RouterOS's
+own field names; credential fields (`password`, `secret`, ...) are
+removed unless you call `->withSecrets()`. Every attribute name and value
+is checked before it is sent.
+
+```php
+$r = Mikrotik::connection('core-router');
+
+// PPP: who is online, kick a session, profiles, idempotent secrets
+$r->ppp()->active()->count();
+$r->ppp()->active()->isOnline('alice');
+$r->ppp()->active()->kick('alice');                // returns sessions cut
+$r->ppp()->profiles()->upsert(['name' => '10M'], ['rate-limit' => '10M/10M']);
+$r->ppp()->secrets()->upsertByName('alice', ['password' => $pw, 'profile' => '10M']);
+$r->ppp()->secrets()->findByName('alice');         // ?PppSecret
+$r->queue()->simple()->upsertByName('alice', ['target' => '10.0.0.2/32', 'max-limit' => '10M/10M']);
+$r->queue()->tree();
+
+// Hotspot
+$r->hotspot()->users()->add(['name' => 'guest1', 'password' => 'x', 'profile' => '1h']);
+$r->hotspot()->active()->kick('guest1');
+$r->hotspot()->ipBindings()->add(['mac-address' => 'AA:BB:CC:DD:EE:FF', 'type' => 'bypassed']);
+$r->hotspot()->cookies()->removeWhere(['user' => 'guest1']);
+$r->hotspot()->walledGarden(); $r->hotspot()->walledGardenIp();
+$r->hotspot()->servers(); $r->hotspot()->serverProfiles(); $r->hotspot()->userProfiles(); $r->hotspot()->hosts();
+
+// Firewall
+$r->firewall()->addressLists()->add('expired', '10.0.0.9', comment: 'unpaid', timeout: '30d'); // no duplicate
+$r->firewall()->addressLists()->contains('expired', '10.0.0.9');
+$r->firewall()->addressLists()->removeAddress('expired', '10.0.0.9');
+$r->firewall()->nat(); $r->firewall()->mangle(); $r->firewall()->raw();
+$r->firewall()->connections();                     // read-only
+
+// RADIUS
+$r->radius()->servers()->list();                   // "secret" hidden
+$r->radius()->updateIncoming(['accept' => true, 'port' => 3799]);
+
+// IP
+$r->ip()->arp(); $r->ip()->services(); $r->ip()->dhcpClients();
+$r->ip()->neighbors();                             // read-only
+
+// System and tools
+$r->system()->version();                           // "6.49.10"
+$r->system()->majorVersion();                      // 6
+$r->system()->clock(); $r->system()->routerboard(); $r->system()->packages();
+$r->system()->reboot(confirm: true);               // refuses without confirm
+$r->tools()->ping('8.8.8.8', count: 4);            // ['sent','received','loss','avg_rtt','replies']
+
+// Any other list menu, same methods
+$r->record('/interface/vlan', required: ['name', 'vlan-id', 'interface'])->list();
+```
+
+Every one of these returns a `RecordMenu` (or a small wrapper around
+one) with `list(filter)`, `first(filter)`, `exists(filter)`, `find(id)`,
+`add()`, `update(id)`, `remove(id)`, `enable(id)`, `disable(id)`,
+`upsert(match, attributes)` and `removeWhere(filter)` (an empty filter
+is refused). `id` is a RouterOS `.id` (`*1A`) or, where RouterOS allows
+it, a name.
+
+These menus are tested against a fake router only, **not yet on a real
+device**.
+
+### 7l. Live streaming (API transport only)
+
+RouterOS REST cannot stream; the API service can.
+
+```php
+$r->watchLogs(function (array $line) {
+    logger($line['message']);
+    // return false to stop early
+}, seconds: 60, topic: 'pppoe');
+
+$r->watchTraffic('ether1', fn (InterfaceRate $rate) => dump($rate->rxBitsPerSecond), seconds: 10);
+
+$r->tools()->torch('ether1', seconds: 3);          // flow rows
+$r->stream('/ppp/active/listen', [], fn ($row) => ..., seconds: 30); // any read command
+$r->canStream();                                   // false on REST
+```
+
+The command is cancelled on the router before the call returns. On a
+REST connection these throw `LogicException`. On a read-only connection
+only read commands (`print`, `monitor`, `monitor-traffic`, `ping`,
+`torch`, `listen`) may stream.
+
 ## 8. Monitoring
 
 Everything in this section is **opt-in** — an application that never
@@ -1122,6 +1278,28 @@ production role at all.
 
 ## 13. Testing Without a Real Router
 
+**In your own application**, `Mikrotik::fake()` swaps every connection
+for an in-memory router:
+
+```php
+$router = Mikrotik::fake([
+    '/ppp/secret'      => [['name' => 'alice', 'profile' => '5M']],
+    '/system/resource' => ['version' => '7.16.1'],   // one-record menu
+]);
+$router->command('/ping', [['sent' => '4', 'received' => '4', 'packet-loss' => '0']]);
+$router->stream('/log/print', [['message' => 'alice logged in']]);
+
+// ... run your code ...
+
+$router->assertSent('put', '/ppp/secret', fn ($body) => $body['name'] === 'bob');
+$router->assertNotSent('delete', '/ppp/secret/*1');
+$router->assertNothingWritten();
+$router->rows('/ppp/secret');                        // current fake state
+```
+
+Adds, sets and removes change the fake's rows, so a later read sees
+them. **This package's own suite:**
+
 ```bash
 composer install
 vendor/bin/phpunit
@@ -1351,13 +1529,24 @@ The pieces you'll actually interact with:
 | Final security/API/release audit | Done (P25) | — | — | Attribute validation on all writes, default-route guard, generic-menu credential redaction, LICENSE, Laravel 12/13 matrix |
 | `users()` / `scheduler()` — user and scheduler mgmt | Done (P22) | Yes | Yes | Full CRUD + enable/disable; passwords never returned; **not device-tested** |
 | `SnapshotRecorder::recordMany()` — multi-router polling | Done (P24) | Yes | Local DB | Sequential across routers, isolated failures; parallel/write batching deferred |
-| Binary RouterOS API (port 8728/8729) | **Not planned** | No | No | REST only |
+| Binary RouterOS API (port 8728/8729) | Done (2.0) | Yes | Yes | `transport: api`, RouterOS v6+v7, plain or TLS; fake-socket tested, **not device-tested** |
+| `transport: auto` | Done (2.0) | Yes | Yes | API first, REST if the API port is unreachable |
+| `Mikrotik::connect()` — runtime connections | Done (2.0) | — | — | Routers from your database; not cached |
+| `read_only` connections | Done (2.0) | Yes | Refused | Every write refused before it is sent |
+| PPP active / profiles, hotspot, address lists, NAT/mangle/raw, RADIUS, ARP, services, queue tree | Done (2.0) | Yes | Yes | `RecordMenu`, secrets hidden by default; **not device-tested** |
+| `system()` / `tools()->ping()` / `record()` | Done (2.0) | Yes | reboot (confirm) | **not device-tested** |
+| Live streaming (`watchLogs`, `watchTraffic`, `torch`, `stream`) | Done (2.0) | Yes | — | API transport only |
+| `Mikrotik::fake()` | Done (2.0) | — | — | In-memory router with assertions, for your tests |
 | Multi-tenant / SaaS features | **Not planned** | — | — | — |
 
 ## 19. Roadmap
 
-**P1–P25 are implemented** (see [CHANGELOG.md](CHANGELOG.md)).
+**P1–P25 and 2.0 are implemented** (see [CHANGELOG.md](CHANGELOG.md)).
 Deferred, not planned for a fixed date:
+
+- Real-device verification of the 2.0 API transport and ISP menus
+  (RouterOS v6 and v7).
+- Typed DTOs for the 2.0 menus (they return arrays today).
 
 - Parallel multi-router polling and write batching (P24).
 - Further `menu()->query()` operators, only once documented for REST or
@@ -1372,10 +1561,8 @@ RouterOS behavior.
 
 This package intentionally does **not** include:
 
-- Continuous/streaming traffic monitoring — `interfaces()` gives
-  cumulative counters and `interfaceRate()` gives a one-shot reading, but
-  nothing subscribes to a live feed (RouterOS REST has no supported way
-  to do this at all)
+- Continuous/streaming monitoring **over REST** — RouterOS REST has no
+  supported way to do it; use the API transport ([7l](#7l-live-streaming-api-transport-only))
 - Log filtering beyond simple equality (`?field=value`) — no `~`
   (contains/regex) filtering, no pagination beyond RouterOS's own log
   buffer size
@@ -1397,8 +1584,9 @@ This package intentionally does **not** include:
 - Any RouterOS configuration menu beyond the ones listed in the
   [Feature matrix](#18-feature-matrix) — `menu()` remains read-only for
   everything else
-- `add()`/`remove()` for interfaces, or any interface subtype menu
-  (`/interface/vlan`, `/interface/bridge`, etc.)
+- `add()`/`remove()` for interfaces through `interface()`; subtype
+  menus (`/interface/vlan`, `/interface/bridge`, ...) only through the
+  untyped `record()`
 - `add()`/`remove()` for `dns()`/`systemIdentity()` — both are singleton
   settings menus RouterOS itself has no concept of "adding"/"removing"
 - `enable()`/`disable()` for `ip()->pools()` — RouterOS's `/ip/pool` has
@@ -1426,11 +1614,11 @@ This package intentionally does **not** include:
 - Distributed locking — the database unique-index protection in
   [Concurrency](#concurrency) is real database-level protection, not a
   distributed lock
-- A binary RouterOS API transport (port 8728/8729) — REST only
 - Any AI integration — a separate, not-yet-built package, no dependency
   on it from this one
 - Multi-tenant / SaaS functionality
-- Database-backed router credentials — `.env`/config file based only
+- Storing router credentials itself — keep them where you like and
+  pass them to `Mikrotik::connect()`
 
 ### RouterOS permissions
 
